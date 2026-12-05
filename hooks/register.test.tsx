@@ -91,6 +91,9 @@ async function startProject(
   on: Mock,
   files: Record<string, string> | undefined,
   usage: Record<string, Usage> = {},
+  // The REPL starts with a terminal and a person; the desktop app and the SDK
+  // start with neither and attach their screen afterwards.
+  start: { surface: 'desktop' | null; isInteractive: boolean } = { surface: 'desktop', isInteractive: true },
 ) {
   const opened = { count: 0 }
   on('command.register', () => ({ value: { command: 'agent-team' } }))
@@ -116,7 +119,7 @@ async function startProject(
   on('agent.list', () => ({
     value: Object.entries(usage).map(([id, u]) => ({ id, usage: u, cost: { usd: COST[id] ?? 0 } })) as never,
   }))
-  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: CWD, ...start })
   return opened
 }
 
@@ -238,6 +241,11 @@ test('another team shape: YAML tools list, main-session lead, a loose agent', as
 
 test('a project with agents gets the panel when the session starts', async ($, on) => {
   const opened = await startProject($, on, COURSE_FILES)
+  expect(opened.count).toBe(1)
+})
+
+test('it opens at start in the desktop app too, before a surface attaches', async ($, on) => {
+  const opened = await startProject($, on, COURSE_FILES, {}, { surface: null, isInteractive: false })
   expect(opened.count).toBe(1)
 })
 

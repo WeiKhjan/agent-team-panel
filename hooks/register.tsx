@@ -265,9 +265,11 @@ export const register: Register = on => {
       description: "Show the live panel of this project's agent team",
     })
     await loadTeam($, e.cwd).catch(() => undefined)
-    // A project with agents gets the panel from the start of the session.
+    // A project with agents gets the panel from the start of the session. The
+    // desktop app attaches its screen after this hook: the pane stays open,
+    // undrawn, and is drawn as soon as a surface attaches.
     const team = await read($, teamAtom)
-    if (e.isInteractive && team.defs.length > 0) void $.ui.open({ id: PANE, title: TITLE })
+    if (team.defs.length > 0) void $.ui.open({ id: PANE, title: TITLE })
     return next(e)
   })
 
