@@ -1,6 +1,6 @@
 {
   "name": "agent-team-panel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Live panel of the course-recommender agent team: orchestrator + 3 course subagents, waiting / running / done.",
   "types": "./types/index.d.ts",
   "author": {

@@ -42,9 +42,9 @@ test('the panel follows the team through a run, on every surface', async ($, on)
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /1\/3 done/ }))?.text).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /Done/ }))?.text).toMatch(/^✅ Done/)
-    expect((await ui.find({ type: 'Text', text: /Running/ }))?.text).toMatch(/^🔄 Running/)
-    expect((await ui.find({ type: 'Text', text: /Waiting/ }))?.text).toBe('⏳ Waiting')
+    expect((await ui.find({ type: 'Text', text: /Done/ }))?.text).toMatch(/^✓ Done/)
+    expect((await ui.find({ type: 'Text', text: /Running/ }))?.text).toMatch(/^● Running/)
+    expect((await ui.find({ type: 'Text', text: /Waiting/ }))?.text).toBe('○ Waiting')
     await ui.unmount()
   }
 
@@ -67,12 +67,15 @@ test('the panel follows the team through a run, on every surface', async ($, on)
     stop_hook_active: false,
     agent_transcript_path: '/t',
     last_assistant_message:
-      '## Recommended course: AI Automation (n8n)\n...\nSaved report: C:\\x\\outputs\\recommendations\\2026-12-06-ops.md',
+      '## Recommended course: Mastering Claude & Multi Agent Orchestration\n...\nSaved report: C:\\x\\outputs\\recommendations\\2026-12-06-ops.md',
   })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /3\/3 done/ }))?.text).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: /🏆/ }))?.text).toBe('🏆 AI Automation (n8n)')
+  expect((await ui.find({ type: 'Text', text: /^Recommended$/ }))?.text).toBe('Recommended')
+  expect((await ui.find({ type: 'Text', text: /Mastering/ }))?.text).toBe(
+    'Mastering Claude & Multi Agent Orchestration',
+  )
   expect((await ui.find({ type: 'Text', text: /Saved:/ }))?.text).toBe(
     'Saved: outputs\\recommendations\\2026-12-06-ops.md',
   )

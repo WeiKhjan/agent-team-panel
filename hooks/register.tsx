@@ -8,10 +8,10 @@ const TITLE = 'Agent team'
 
 const ORCH = 'course-orchestrator'
 const TEAM = [
-  { name: ORCH, label: 'Orchestrator', role: 'Scores & recommends', model: 'Opus', icon: '🧠' },
-  { name: 'course-ai-automation', label: 'AI Automation (n8n)', role: 'Fetches its course page', model: 'Haiku', icon: '⚙️' },
-  { name: 'course-claude-orchestration', label: 'Claude AI Orchestration', role: 'Fetches its course page', model: 'Haiku', icon: '🤖' },
-  { name: 'course-copilot', label: 'Microsoft Copilot', role: 'Fetches its course page', model: 'Haiku', icon: '🪟' },
+  { name: ORCH, label: 'Orchestrator', role: 'Scores & recommends', model: 'Opus' },
+  { name: 'course-ai-automation', label: 'AI Automation (n8n)', role: 'Fetches its course page', model: 'Haiku' },
+  { name: 'course-claude-orchestration', label: 'Claude AI Orchestration', role: 'Fetches its course page', model: 'Haiku' },
+  { name: 'course-copilot', label: 'Microsoft Copilot', role: 'Fetches its course page', model: 'Haiku' },
 ] as const
 const WORKERS = TEAM.filter(a => a.name !== ORCH).map(a => a.name as string)
 
@@ -146,19 +146,17 @@ export const register: Register = on => {
     }
     const statusLine = (a: AgentState) =>
       a.status === 'running'
-        ? { text: `🔄 Running · ${secs(a)}`, color: 'warning' as const }
+        ? { text: `● Running · ${secs(a)}`, color: 'warning' as const }
         : a.status === 'done'
-          ? { text: `✅ Done · ${secs(a)}`, color: 'success' as const }
-          : { text: '⏳ Waiting', color: 'inactive' as const }
+          ? { text: `✓ Done · ${secs(a)}`, color: 'success' as const }
+          : { text: '○ Waiting', color: 'inactive' as const }
 
     const card = (a: (typeof TEAM)[number]) => {
       const state = run.agents[a.name] ?? { status: 'waiting' as const }
       const s = statusLine(state)
       return (
         <Box flexDirection="column" borderStyle="round" paddingX={1}>
-          <Text weight="bold">
-            {a.icon} {a.label}
-          </Text>
+          <Text weight="bold">{a.label}</Text>
           <Text dimColor>
             {a.role} · {a.model}
           </Text>
@@ -180,8 +178,9 @@ export const register: Register = on => {
         {TEAM.slice(1).map(card)}
         {run.recommended && (
           <Box flexDirection="column" borderStyle="round" paddingX={1}>
+            <Text dimColor>Recommended</Text>
             <Text weight="bold" color="success">
-              🏆 {run.recommended}
+              {run.recommended}
             </Text>
             {run.savedPath && <Text dimColor>Saved: {run.savedPath}</Text>}
           </Box>
