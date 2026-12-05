@@ -1,0 +1,5 @@
+{
+  "name": "agent-team-panel",
+  "owner": { "name": "WeiKhjan" },
+  "plugins": [{ "name": "agent-team-panel", "source": "./" }]
+}
