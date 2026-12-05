@@ -4,6 +4,14 @@ export type AgentState = {
   status: AgentStatus
   startedAt?: number
   endedAt?: number
+  /** The engine's id for this run of the agent (SubagentStart's agent_id). */
+  agentId?: string
+  /** Input tokens over all its requests: uncached + cache read + cache write. */
+  tokensIn?: number
+  /** The part of tokensIn served from the prompt cache. */
+  tokensCached?: number
+  /** Output tokens over all its requests. */
+  tokensOut?: number
 }
 
 export type TeamRun = {

@@ -1,7 +1,7 @@
 {
   "name": "agent-team-panel",
-  "version": "0.1.1",
-  "description": "Live panel of the course-recommender agent team: orchestrator + 3 course subagents, waiting / running / done.",
+  "version": "0.2.0",
+  "description": "Live panel of the course-recommender agent team: orchestrator + 3 course subagents, status, time and input/output tokens.",
   "types": "./types/index.d.ts",
   "author": {
     "name": "WeiKhjan"

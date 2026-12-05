@@ -2,7 +2,7 @@
 
 A Claude Code mod that shows a live **Agent team** panel beside the chat while a multi-agent course-recommender team works: one orchestrator plus three course subagents.
 
-The panel opens by itself when any team agent starts. Each card shows the agent's name, role and model, and its status: ○ Waiting, ● Running (with a seconds counter) or ✓ Done (with how long it took). When the orchestrator finishes, a final card shows the recommended course and the path of the saved report. Type `/agent-team` to open the panel at any time.
+The panel opens by itself when any team agent starts. Each card shows the agent's name, role and model, and its status: ○ Waiting, ● Running (with a seconds counter) or ✓ Done (with how long it took). Each card also shows the agent's tokens as `In … (… cached) · Out …`, and a team total sits under the cards. In counts every input token over all the agent's requests, cached ones included; Out counts every token it wrote. When the orchestrator runs as the main session (`claude --agent`), it has no count of its own and the total covers the subagents only. When the orchestrator finishes, a final card shows the recommended course and the path of the saved report. Type `/agent-team` to open the panel at any time.
 
 It tracks these agent names (from a project's `.claude/agents/`):
 
