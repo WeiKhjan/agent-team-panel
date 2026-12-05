@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { headlineOf, parseAgentFile, savedPathOf } from './register'
+import { headlineOf, parseAgentFile, resolveTeam, savedPathOf } from './register'
 
 const PANE = {
   plugin: 'agent-team-panel',
@@ -76,6 +76,29 @@ name: helper
 description: Answers quick questions.
 ---`,
   'notes.txt': 'not an agent',
+}
+
+// An orchestrator with no tools line (it inherits Agent) that names its team in
+// its text, and a subagent that names the orchestrator back.
+const INHERIT_FILES: Record<string, string> = {
+  'boss.md': `---
+name: boss
+description: Lead assessor. Coordinates the screeners (screener-a, screener-b), weighs their findings.
+model: sonnet
+---
+Brief screener-a and screener-b in parallel.`,
+  'screener-a.md': `---
+name: screener-a
+description: Screens one thing. Briefed by boss.
+tools: WebSearch, Read
+model: haiku
+---`,
+  'screener-b.md': `---
+name: screener-b
+description: Screens another thing.
+model: haiku
+---
+Report back to boss.`,
 }
 
 type Body = Extract<Parameters<typeof test>[1], (...args: any) => any>
@@ -241,6 +264,30 @@ test('another team shape: YAML tools list, main-session lead, a loose agent', as
   expect((await ui.find({ type: 'Text', text: /^helper$/ }))?.text).toBe('helper')
   // lead (main session) and writer run; reviewer and helper wait.
   expect((await ui.find({ type: 'Text', text: /Waiting/ }))?.text).toBe('○ Waiting')
+  expect((await ui.find({ type: 'Text', text: /Running/ }))?.text).toMatch(/^● Running/)
+  await ui.unmount()
+})
+
+test('an orchestrator with no tools line, run as the main session', async ($, on) => {
+  const defs = resolveTeam(INHERIT_FILES)
+  expect(defs.find(d => d.name === 'boss')?.children).toEqual(['screener-a', 'screener-b'])
+  expect(defs.find(d => d.name === 'screener-b')?.isOrchestrator).toBe(false)
+  expect(resolveTeam(OTHER_FILES).find(d => d.name === 'helper')?.isOrchestrator).toBe(false)
+
+  await startProject($, on, INHERIT_FILES)
+  await $.classic.SubagentStart({ agent_id: 's1', agent_type: 'screener-a' })
+  await $.classic.SubagentStart({ agent_id: 's2', agent_type: 'screener-b' })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /dispatches/ }))?.text).toBe('  ↓ dispatches 2 subagents (0/2 done)')
+  expect(await ui.find({ type: 'Text', text: /Waiting/ })).toBeUndefined()
+  await ui.unmount()
+
+  await $.classic.SubagentStop(stop('s1', 'screener-a'))
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /dispatches/ }))?.text).toBe('  ↓ dispatches 2 subagents (1/2 done)')
+  // boss is the main session: it runs until its own turn ends.
+  expect((await ui.find({ type: 'Text', text: /^boss$/ }))?.text).toBe('boss')
   expect((await ui.find({ type: 'Text', text: /Running/ }))?.text).toMatch(/^● Running/)
   await ui.unmount()
 })

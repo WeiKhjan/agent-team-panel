@@ -59,8 +59,48 @@ export function parseAgentFile(fileName: string, text: string): AgentDef | undef
   }
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const frontmatterOf = (text: string) => text.match(/^﻿?---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? ''
+
+/**
+ * Reads a whole agents folder (file name → text). An agent with no `tools`
+ * line inherits every tool, the Agent tool included: when its file names other
+ * agents of the folder, it is drawn as their orchestrator.
+ */
+export function resolveTeam(files: Record<string, string>): AgentDef[] {
+  const parsed = Object.entries(files)
+    .map(([fileName, text]) => ({ text, def: parseAgentFile(fileName, text) }))
+    .filter((p): p is { text: string; def: AgentDef } => p.def !== undefined)
+  const defs = parsed.map(p => p.def)
+  const claimed = new Set(defs.filter(d => d.isOrchestrator).flatMap(d => d.children))
+  const candidates = parsed
+    .filter(p => !p.def.isOrchestrator && !/^tools:/m.test(frontmatterOf(p.text)))
+    .map(p => ({
+      def: p.def,
+      named: defs
+        .filter(d => d.name !== p.def.name)
+        .map(d => ({ name: d.name, at: p.text.search(new RegExp(`(?<![\\w-])${escapeRe(d.name)}(?![\\w-])`)) }))
+        .filter(m => m.at >= 0)
+        .sort((a, b) => a.at - b.at)
+        .map(m => m.name),
+    }))
+    // The one naming the most agents goes first, so a subagent that names its
+    // orchestrator does not become the orchestrator's orchestrator.
+    .sort((a, b) => b.named.length - a.named.length)
+  for (const { def, named } of candidates) {
+    if (claimed.has(def.name)) continue
+    const children = named.filter(n => !claimed.has(n) && !defs.find(d => d.name === n)?.isOrchestrator)
+    if (children.length === 0) continue
+    def.isOrchestrator = true
+    def.children = children
+    for (const c of children) claimed.add(c)
+  }
+  return defs
+}
+
 async function loadTeam($: EngineInterface, cwd: string) {
-  const defs: AgentDef[] = []
+  const files: Record<string, string> = {}
   let entries: { name: string; kind: string }[] = []
   try {
     entries = await $.fs.list(AGENTS_DIR)
@@ -70,13 +110,12 @@ async function loadTeam($: EngineInterface, cwd: string) {
   for (const entry of entries) {
     if (entry.kind !== 'file' || !/\.md$/i.test(entry.name)) continue
     try {
-      const text = (await $.fs.read(`${AGENTS_DIR}/${entry.name}`)) as string
-      const def = parseAgentFile(entry.name, text)
-      if (def) defs.push(def)
+      files[entry.name] = (await $.fs.read(`${AGENTS_DIR}/${entry.name}`)) as string
     } catch {
       // An unreadable file is skipped; the rest still load.
     }
   }
+  const defs = resolveTeam(files)
   await update($, teamAtom, () => ({ cwd, defs }))
 }
 

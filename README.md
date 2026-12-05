@@ -31,6 +31,7 @@ The panel opens by itself when a session starts in a project that has agents, an
 
 - An agent whose `tools` include `Agent(a, b, c)` (or the older `Task(...)`) is an **orchestrator**; `a`, `b` and `c` are drawn as its subagents. `tools` may be a comma string or a YAML list.
 - An orchestrator with a bare `Agent` (no list) gets every agent no other orchestrator names.
+- An agent with no `tools` line inherits every tool, Agent included: if its file names other agents of the folder, it is drawn as their orchestrator.
 - Agents no orchestrator names appear under **Other agents**.
 - It works whether the orchestrator runs as a subagent or as the main session (`claude --agent <orchestrator>`). As the main session it has no count of its own, so the total covers its subagents, and the panel says so.
 
