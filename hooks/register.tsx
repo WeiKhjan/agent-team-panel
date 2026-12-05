@@ -265,6 +265,9 @@ export const register: Register = on => {
       description: "Show the live panel of this project's agent team",
     })
     await loadTeam($, e.cwd).catch(() => undefined)
+    // A project with agents gets the panel from the start of the session.
+    const team = await read($, teamAtom)
+    if (e.isInteractive && team.defs.length > 0) void $.ui.open({ id: PANE, title: TITLE })
     return next(e)
   })
 

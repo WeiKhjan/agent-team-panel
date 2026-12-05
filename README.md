@@ -23,7 +23,7 @@ Team total: In 44.6k · Out 5.0k · ≈ $0.15
 - **Team total** of tokens and cost under the cards.
 - **Result:** when an orchestrator finishes, the first heading of its answer, and any file it says it saved.
 
-The panel opens by itself when one of the project's agents starts. Type `/agent-team` to open it, and to re-read the agent files after you edit them. Agents the project doesn't define (Explore, general-purpose, …) are ignored, and in a project with no `.claude/agents` folder the panel never opens by itself.
+The panel opens by itself when a session starts in a project that has agents, and again whenever one of the project's agents starts. Type `/agent-team` to open it, and to re-read the agent files after you edit them. Agents the project doesn't define (Explore, general-purpose, …) are ignored, and in a project with no `.claude/agents` folder the panel never opens by itself.
 
 ## How it reads your team
 

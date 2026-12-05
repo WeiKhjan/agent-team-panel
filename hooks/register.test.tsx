@@ -236,10 +236,16 @@ test('another team shape: YAML tools list, main-session lead, a loose agent', as
   await ui.unmount()
 })
 
+test('a project with agents gets the panel when the session starts', async ($, on) => {
+  const opened = await startProject($, on, COURSE_FILES)
+  expect(opened.count).toBe(1)
+})
+
 test("agents that aren't the project's leave the panel alone", async ($, on) => {
   const opened = await startProject($, on, COURSE_FILES)
+  const atStart = opened.count
   await $.classic.SubagentStart({ agent_id: 'x', agent_type: 'Explore' })
-  expect(opened.count).toBe(0)
+  expect(opened.count).toBe(atStart)
 })
 
 test('a project with no agents folder says so', async ($, on) => {
