@@ -1,3 +1,25 @@
+/** One agent as the project's .claude/agents/<file>.md defines it. */
+export type AgentDef = {
+  /** The agent's `name` (what SubagentStart reports as agent_type). */
+  name: string
+  /** `label` from the frontmatter, else the name. */
+  label: string
+  /** `role` from the frontmatter, else the start of its `description`. */
+  role: string
+  /** Its `model`, capitalised (Opus, Sonnet, Haiku, Inherit), if set. */
+  model?: string
+  /** True when its tools include the Agent (or Task) tool. */
+  isOrchestrator: boolean
+  /** The agents named in Agent(...); empty when it may start any. */
+  children: string[]
+}
+
+export type TeamConfig = {
+  /** The working directory the definitions were read from. */
+  cwd: string
+  defs: AgentDef[]
+}
+
 export type AgentStatus = 'waiting' | 'running' | 'done'
 
 export type AgentState = {
@@ -12,18 +34,26 @@ export type AgentState = {
   tokensCached?: number
   /** Output tokens over all its requests. */
   tokensOut?: number
+  /** US dollars Claude Code's /cost credits to it: an estimate. */
+  costUsd?: number
+  /** Some of its requests used a model with no known price. */
+  costUnknownPrice?: boolean
 }
 
 export type TeamRun = {
   agents: Record<string, AgentState>
-  orchestratorIsSubagent: boolean
-  recommended?: string
+  /** An orchestrator running as the main session (claude --agent), if any. */
+  mainOrchestrator?: string
+  /** The orchestrator that finished last, its answer's headline and saved file. */
+  resultFrom?: string
+  headline?: string
   savedPath?: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
     'agent-team-panel': {
+      team: Shaped<TeamConfig>
       run: Shaped<TeamRun>
       now: Shaped<number>
     }

@@ -1,7 +1,7 @@
 {
   "name": "agent-team-panel",
-  "version": "0.2.0",
-  "description": "Live panel of the course-recommender agent team: orchestrator + 3 course subagents, status, time and input/output tokens.",
+  "version": "0.3.0",
+  "description": "Live panel of a project's agent team, read from .claude/agents: status, time, input/output tokens and $ cost per agent.",
   "types": "./types/index.d.ts",
   "author": {
     "name": "WeiKhjan"

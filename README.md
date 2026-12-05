@@ -1,21 +1,57 @@
 # agent-team-panel
 
-A Claude Code mod that shows a live **Agent team** panel beside the chat while a multi-agent course-recommender team works: one orchestrator plus three course subagents.
+A Claude Code mod that shows a live **Agent team** panel beside the chat while your project's agents work. It reads the project's own `.claude/agents/*.md` files, so it fits any team: one orchestrator with any number of subagents, several orchestrators, or loose agents.
 
-The panel opens by itself when any team agent starts. Each card shows the agent's name, role and model, and its status: ○ Waiting, ● Running (with a seconds counter) or ✓ Done (with how long it took). Each card also shows the agent's tokens as `In … (… cached) · Out …`, and a team total sits under the cards. In counts every input token over all the agent's requests, cached ones included; Out counts every token it wrote. When the orchestrator runs as the main session (`claude --agent`), it has no count of its own and the total covers the subagents only. When the orchestrator finishes, a final card shows the recommended course and the path of the saved report. Type `/agent-team` to open the panel at any time.
+## What it shows
 
-It tracks these agent names (from a project's `.claude/agents/`):
+```
+Orchestrator
+Scores & recommends · Opus
+In 30.0k (25.0k cached) · Out 4.0k · $0.123
+✓ Done · 95s
+  ↓ dispatches 3 subagents (3/3 done)
+Microsoft Copilot
+Fetches its course page · Haiku
+In 12.3k (10.0k cached) · Out 900 · $0.012
+✓ Done · 34s
+…
+Team total: In 44.6k · Out 5.0k · ≈ $0.15
+```
 
-| Agent | Role |
-|---|---|
-| `course-orchestrator` | Main agent: scores & recommends |
-| `course-ai-automation` | Fetches its course page |
-| `course-claude-orchestration` | Fetches its course page |
-| `course-copilot` | Fetches its course page |
+- **One card per agent:** its name, role and model, its status (○ Waiting, ● Running with a seconds counter, ✓ Done with how long it took), and its tokens and cost.
+- **In:** every input token over all the agent's requests, cached ones included (how many came from the cache is in brackets). **Out:** every token it wrote. **$:** the estimate Claude Code's `/cost` puts on the agent's requests, at API prices. On a Claude Pro or Max subscription it is what the work would cost at API prices, not an extra charge.
+- **Team total** of tokens and cost under the cards.
+- **Result:** when an orchestrator finishes, the first heading of its answer, and any file it says it saved.
 
-Other subagents (Explore, general-purpose, …) are ignored. It works whether the orchestrator runs as a subagent or as the main session (`claude --agent course-orchestrator`). To track different agents, edit the `TEAM` list in `hooks/register.tsx`.
+The panel opens by itself when one of the project's agents starts. Type `/agent-team` to open it, and to re-read the agent files after you edit them. Agents the project doesn't define (Explore, general-purpose, …) are ignored, and in a project with no `.claude/agents` folder the panel never opens by itself.
+
+## How it reads your team
+
+- An agent whose `tools` include `Agent(a, b, c)` (or the older `Task(...)`) is an **orchestrator**; `a`, `b` and `c` are drawn as its subagents. `tools` may be a comma string or a YAML list.
+- An orchestrator with a bare `Agent` (no list) gets every agent no other orchestrator names.
+- Agents no orchestrator names appear under **Other agents**.
+- It works whether the orchestrator runs as a subagent or as the main session (`claude --agent <orchestrator>`). As the main session it has no count of its own, so the total covers its subagents, and the panel says so.
+
+Two optional frontmatter lines set what a card shows. Claude Code itself ignores them:
+
+```yaml
+---
+name: course-copilot
+label: Microsoft Copilot          # card title (default: the name)
+role: Fetches its course page     # card subtitle (default: first sentence of description)
+description: …
+tools: WebFetch
+model: haiku
+---
+```
 
 ## Install
+
+From a shell, inside the project folder (project scope: the mod loads only in that project):
+
+```
+claude plugin install agent-team-panel --marketplace WeiKhjan/agent-team-panel --scope project
+```
 
 At the prompt of a Claude Code terminal session:
 
@@ -23,12 +59,12 @@ At the prompt of a Claude Code terminal session:
 /plugin install agent-team-panel --marketplace WeiKhjan/agent-team-panel
 ```
 
-Answer `y` to add the marketplace, then pick a scope. **Project** scope is recommended: the mod then loads only in that project's sessions. User scope loads it in every session.
-
-From a shell, run inside the project folder (project scope):
-
-```
-claude plugin install agent-team-panel --marketplace WeiKhjan/agent-team-panel --scope project
-```
+Answer `y` to add the marketplace, then pick a scope. **Project** is recommended; **user** loads it in every session.
 
 In the Claude desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `WeiKhjan/agent-team-panel`, then **Add plugin**.
+
+To update an installed copy:
+
+```
+claude plugin update agent-team-panel
+```

@@ -1,74 +1,189 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { AgentState, TeamRun } from '../types'
+import type { AgentDef, AgentState, TeamConfig, TeamRun } from '../types'
 
 const PANE = 'agent-team'
 const TITLE = 'Agent team'
+const AGENTS_DIR = '.claude/agents'
 
-const ORCH = 'course-orchestrator'
-const TEAM = [
-  { name: ORCH, label: 'Orchestrator', role: 'Scores & recommends', model: 'Opus' },
-  { name: 'course-ai-automation', label: 'AI Automation (n8n)', role: 'Fetches its course page', model: 'Haiku' },
-  { name: 'course-claude-orchestration', label: 'Claude AI Orchestration', role: 'Fetches its course page', model: 'Haiku' },
-  { name: 'course-copilot', label: 'Microsoft Copilot', role: 'Fetches its course page', model: 'Haiku' },
-] as const
-const WORKERS = TEAM.filter(a => a.name !== ORCH).map(a => a.name as string)
-
-const emptyRun = (): TeamRun => ({
-  agents: Object.fromEntries(TEAM.map(a => [a.name, { status: 'waiting' }])),
-  orchestratorIsSubagent: false,
-})
-
-// Change the tag when TeamRun's fields change: it declines older stored values.
-const runAtom = atom({ plugin: 'agent-team-panel', key: 'run' } as const, emptyRun(), {
-  shape: 'run-3',
-})
+// Change a tag when its type's fields change: it declines older stored values.
+const teamAtom = atom(
+  { plugin: 'agent-team-panel', key: 'team' } as const,
+  { cwd: '', defs: [] } as TeamConfig,
+  { shape: 'team-1' },
+)
+const runAtom = atom(
+  { plugin: 'agent-team-panel', key: 'run' } as const,
+  { agents: {} } as TeamRun,
+  { shape: 'run-4' },
+)
 const nowAtom = atom({ plugin: 'agent-team-panel', key: 'now' } as const, 0, {
   shape: 'now-1',
 })
 
-// Agent types may arrive bare or prefixed (e.g. "plugin:course-copilot").
-const teamName = (agentType: string | undefined): string | undefined =>
-  TEAM.find(a => agentType === a.name || agentType?.endsWith(`:${a.name}`))?.name
+// ---------- Reading the project's agent files ----------
+
+const unquote = (v: string) => v.trim().replace(/^["']|["']$/g, '')
+
+const capitalise = (v: string) => v.charAt(0).toUpperCase() + v.slice(1)
+
+const shortRole = (description: string) => {
+  const first = description.split(/(?<=[.!?])\s/)[0] ?? description
+  return first.length > 70 ? `${first.slice(0, 67)}…` : first
+}
+
+/** Reads one agent file's frontmatter: name, label, role, description, model, tools. */
+export function parseAgentFile(fileName: string, text: string): AgentDef | undefined {
+  const m = text.match(/^﻿?---\r?\n([\s\S]*?)\r?\n---/)
+  if (!m) return undefined
+  const front = m[1] ?? ''
+  const field = (key: string) => {
+    const line = front.match(new RegExp(`^${key}:[ \\t]*(.*)$`, 'm'))
+    return line ? unquote(line[1] ?? '') : undefined
+  }
+  const name = field('name') || fileName.replace(/\.md$/i, '')
+  // tools may be a comma string or a YAML list; read the whole tools block.
+  const toolsBlock = front.match(/^tools:[^\n]*(?:\n[ \t]+-[^\n]*)*/m)?.[0] ?? ''
+  const call = toolsBlock.match(/\b(?:Agent|Task)\(([^)]*)\)/)
+  const isOrchestrator = !!call || /\b(?:Agent|Task)\b/.test(toolsBlock)
+  const children = call ? (call[1] ?? '').split(',').map(s => unquote(s)).filter(Boolean) : []
+  const model = field('model')
+  return {
+    name,
+    label: field('label') || name,
+    role: field('role') || shortRole(field('description') ?? ''),
+    model: model ? capitalise(model) : undefined,
+    isOrchestrator,
+    children,
+  }
+}
+
+async function loadTeam($: EngineInterface, cwd: string) {
+  const defs: AgentDef[] = []
+  let entries: { name: string; kind: string }[] = []
+  try {
+    entries = await $.fs.list(AGENTS_DIR)
+  } catch {
+    entries = [] // No .claude/agents folder: the panel stays out of the way.
+  }
+  for (const entry of entries) {
+    if (entry.kind !== 'file' || !/\.md$/i.test(entry.name)) continue
+    try {
+      const text = (await $.fs.read(`${AGENTS_DIR}/${entry.name}`)) as string
+      const def = parseAgentFile(entry.name, text)
+      if (def) defs.push(def)
+    } catch {
+      // An unreadable file is skipped; the rest still load.
+    }
+  }
+  await update($, teamAtom, () => ({ cwd, defs }))
+}
+
+// ---------- The team's shape ----------
+
+type Group = { orchestrator?: AgentDef; members: AgentDef[] }
+
+const placeholder = (name: string): AgentDef => ({
+  name,
+  label: name,
+  role: '',
+  isOrchestrator: false,
+  children: [],
+})
+
+/** Each orchestrator with its subagents; then the agents no orchestrator names. */
+function groupsOf(defs: AgentDef[]): Group[] {
+  const byName = new Map(defs.map(d => [d.name, d]))
+  const orchestrators = defs.filter(d => d.isOrchestrator)
+  const named = new Set(orchestrators.flatMap(o => o.children))
+  const loose = defs.filter(d => !d.isOrchestrator && !named.has(d.name))
+  const groups: Group[] = orchestrators.map(o => ({
+    orchestrator: o,
+    // An Agent tool with no list may start any agent: it gets the ones no one names.
+    members: o.children.length > 0 ? o.children.map(c => byName.get(c) ?? placeholder(c)) : loose,
+  }))
+  const takenByBare = orchestrators.some(o => o.children.length === 0)
+  if (!takenByBare && loose.length > 0) groups.push({ members: loose })
+  return groups
+}
+
+const orchestratorOf = (defs: AgentDef[], name: string) =>
+  groupsOf(defs).find(g => g.orchestrator && g.members.some(m => m.name === name))?.orchestrator
+
+const defFor = (defs: AgentDef[], agentType: string | undefined) =>
+  defs.find(d => agentType === d.name || agentType?.endsWith(`:${d.name}`))
 
 const isBusy = (run: TeamRun) => Object.values(run.agents).some(a => a.status === 'running')
 
-const parseResult = (text: string | undefined) => {
-  if (!text) return {}
-  const rec = text.match(/Recommended course:\s*\**\s*([^\n*]+)/i)?.[1]?.trim()
-  const path = text.match(/outputs[\\/]recommendations[\\/][^\s`)'"]+\.md/)?.[0]
-  return { recommended: rec, savedPath: path }
+// ---------- What the orchestrator's answer says ----------
+
+export function headlineOf(text: string | undefined) {
+  if (!text) return undefined
+  const lines = text
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  const heading = lines.find(l => /^#{1,6}\s/.test(l)) ?? lines[0]
+  if (!heading) return undefined
+  const clean = heading.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim()
+  return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean
 }
+
+export function savedPathOf(text: string | undefined, cwd: string) {
+  if (!text) return undefined
+  const line = text
+    .split(/\r?\n/)
+    .reverse()
+    .find(l => /\bsaved?\b/i.test(l))
+  const path = line?.match(/(?:[A-Za-z]:)?(?:[\\/]?[\w.\- ]+[\\/])+[\w.\-]+\.\w{2,5}/)?.[0]?.trim()
+  if (!path) return undefined
+  const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+  if (cwd && norm(path).startsWith(norm(cwd))) return path.slice(cwd.length).replace(/^[\\/]+/, '')
+  return path
+}
+
+// ---------- Tracking a run ----------
+
+const fmtUsd = (usd: number) => (usd >= 1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(3)}`)
 
 const fmtTokens = (n: number) =>
   n < 1000 ? `${n}` : n < 1_000_000 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(2)}M`
 
 let ticker: Timer | undefined
 
-// Reads each team agent's input / output tokens from the engine's agent list.
+// Reads each tracked agent's tokens and cost from the engine's agent list.
 async function refreshTokens($: EngineInterface) {
   const run = await read($, runAtom)
   if (!Object.values(run.agents).some(a => a.agentId)) return
   const list = await $.agent.list()
-  const byId = new Map(list.map(info => [info.id, info.usage]))
+  const byId = new Map(list.map(info => [info.id, info]))
   await update($, runAtom, prev => {
     const agents = { ...prev.agents }
     for (const [name, a] of Object.entries(agents)) {
-      const usage = a.agentId ? byId.get(a.agentId) : undefined
-      if (!usage || usage.length === 0) continue
-      let input = 0
-      let cached = 0
-      let output = 0
-      for (const u of usage) {
-        input += u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-        cached += u.cache_read_input_tokens
-        output += u.output_tokens
+      const info = a.agentId ? byId.get(a.agentId) : undefined
+      if (!info) continue
+      const next: AgentState = { ...a }
+      const usage = info.usage ?? []
+      if (usage.length > 0) {
+        let input = 0
+        let cached = 0
+        let output = 0
+        for (const u of usage) {
+          input += u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+          cached += u.cache_read_input_tokens
+          output += u.output_tokens
+        }
+        // Keep the highest reading: the row may drop once the agent ends.
+        if (input + output >= (a.tokensIn ?? 0) + (a.tokensOut ?? 0)) {
+          Object.assign(next, { tokensIn: input, tokensCached: cached, tokensOut: output })
+        }
       }
-      // Keep the highest reading: the row may drop once the agent ends.
-      if (input + output >= (a.tokensIn ?? 0) + (a.tokensOut ?? 0)) {
-        agents[name] = { ...a, tokensIn: input, tokensCached: cached, tokensOut: output }
+      if (info.cost && info.cost.usd >= (a.costUsd ?? 0)) {
+        next.costUsd = info.cost.usd
+        next.costUnknownPrice = info.cost.hasUnknownPrice === true
       }
+      agents[name] = next
     }
     return { ...prev, agents }
   })
@@ -95,18 +210,26 @@ async function stopTickingIfIdle($: EngineInterface) {
   }
 }
 
-async function markStart($: EngineInterface, name: string, viaSubagent: boolean, agentId?: string) {
+async function markStart($: EngineInterface, agentType: string | undefined, agentId: string) {
+  let team = await read($, teamAtom)
+  // An agent file added since the session started: read the folder again.
+  if (!defFor(team.defs, agentType)) {
+    await loadTeam($, team.cwd)
+    team = await read($, teamAtom)
+  }
+  const def = defFor(team.defs, agentType)
+  if (!def) return // Not one of this project's agents (Explore, general-purpose, …).
   const t = await $.clock.now()
+  const parent = orchestratorOf(team.defs, def.name)
   await update($, runAtom, prev => {
-    // A new run: the orchestrator starts, or a worker starts while nothing runs.
-    const fresh = name === ORCH || !isBusy(prev)
-    const run: TeamRun = fresh ? emptyRun() : { ...prev, agents: { ...prev.agents } }
-    run.agents[name] = { status: 'running', startedAt: t, agentId }
-    if (name === ORCH) run.orchestratorIsSubagent = viaSubagent
-    // Workers started straight from the main thread (claude --agent course-orchestrator).
-    if (name !== ORCH && run.agents[ORCH]?.status === 'waiting') {
-      run.agents[ORCH] = { status: 'running', startedAt: t }
-      run.orchestratorIsSubagent = false
+    // A new run: an orchestrator starts, or an agent starts while nothing runs.
+    const fresh = def.isOrchestrator || !isBusy(prev)
+    const run: TeamRun = fresh ? { agents: {} } : { ...prev, agents: { ...prev.agents } }
+    run.agents[def.name] = { status: 'running', startedAt: t, agentId }
+    // Its orchestrator never started as a subagent: it is the main session.
+    if (parent && !run.agents[parent.name]) {
+      run.agents[parent.name] = { status: 'running', startedAt: t }
+      run.mainOrchestrator = parent.name
     }
     return run
   })
@@ -115,14 +238,21 @@ async function markStart($: EngineInterface, name: string, viaSubagent: boolean,
   await startTicking($)
 }
 
-async function markDone($: EngineInterface, name: string, finalText?: string) {
+async function markDone($: EngineInterface, agentType: string | undefined, finalText?: string) {
+  const team = await read($, teamAtom)
+  const def = defFor(team.defs, agentType)
+  if (!def) return
   await refreshTokens($).catch(() => undefined)
   const t = await $.clock.now()
   await update($, runAtom, prev => {
-    const before: AgentState = prev.agents[name] ?? { status: 'waiting' }
+    const before: AgentState = prev.agents[def.name] ?? { status: 'running', startedAt: t }
     const run: TeamRun = { ...prev, agents: { ...prev.agents } }
-    run.agents[name] = { ...before, status: 'done', endedAt: t }
-    if (name === ORCH) Object.assign(run, parseResult(finalText))
+    run.agents[def.name] = { ...before, status: 'done', endedAt: t }
+    if (def.isOrchestrator) {
+      run.resultFrom = def.name
+      run.headline = headlineOf(finalText)
+      run.savedPath = savedPathOf(finalText, team.cwd)
+    }
     return run
   })
   await stopTickingIfIdle($)
@@ -132,45 +262,60 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'agent-team',
-      description: 'Show the course-recommender agent team panel',
+      description: "Show the live panel of this project's agent team",
     })
+    await loadTeam($, e.cwd).catch(() => undefined)
     return next(e)
   })
 
   on('command.run', { command: 'agent-team' }, async $ => {
+    const team = await read($, teamAtom)
+    await loadTeam($, team.cwd)
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Agent team panel opened.' }
   })
 
   on('classic.SubagentStart', async ($, e, next) => {
-    const name = teamName(e.agent_type)
     // The panel must never hold up or break a subagent.
-    if (name) await markStart($, name, true, e.agent_id).catch(() => undefined)
+    await markStart($, e.agent_type, e.agent_id).catch(() => undefined)
     return next(e)
   })
 
   on('classic.SubagentStop', async ($, e, next) => {
-    const name = teamName(e.agent_type)
-    if (name) await markDone($, name, e.last_assistant_message).catch(() => undefined)
+    await markDone($, e.agent_type, e.last_assistant_message).catch(() => undefined)
     return next(e)
   })
 
-  // When the orchestrator IS the main session, it has no SubagentStop:
-  // it is done when its turn ends after all three workers finished.
+  // An orchestrator that IS the main session has no SubagentStop: it is done
+  // when its turn ends with every subagent it started finished.
   on('turn.complete', async ($, e, next) => {
     const run = await read($, runAtom)
-    const orch = run.agents[ORCH]
-    const workersDone = WORKERS.every(w => run.agents[w]?.status === 'done')
-    if (orch?.status === 'running' && !run.orchestratorIsSubagent && workersDone) {
-      await markDone($, ORCH, e.answer)
+    const main = run.mainOrchestrator
+    if (main && run.agents[main]?.status === 'running') {
+      const team = await read($, teamAtom)
+      const group = groupsOf(team.defs).find(g => g.orchestrator?.name === main)
+      const started = (group?.members ?? []).map(m => run.agents[m.name]).filter(a => a !== undefined)
+      if (started.length > 0 && started.every(a => a.status === 'done')) {
+        await markDone($, main, e.answer)
+      }
     }
     return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
+    const team = await read($, teamAtom)
     const run = await read($, runAtom)
     const now = await read($, nowAtom)
+
+    if (team.defs.length === 0) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>No agents found in {AGENTS_DIR} of this project.</Text>
+          <Text dimColor>Add agent files there, then run /agent-team again.</Text>
+        </Box>
+      )
+    }
 
     const secs = (a: AgentState) => {
       if (!a.startedAt) return ''
@@ -184,19 +329,18 @@ export const register: Register = on => {
           ? { text: `✓ Done · ${secs(a)}`, color: 'success' as const }
           : { text: '○ Waiting', color: 'inactive' as const }
 
-    const card = (a: (typeof TEAM)[number]) => {
-      const state = run.agents[a.name] ?? { status: 'waiting' as const }
+    const card = (d: AgentDef) => {
+      const state = run.agents[d.name] ?? { status: 'waiting' as const }
       const s = statusLine(state)
+      const meta = [d.role, d.model].filter(Boolean).join(' · ')
       return (
         <Box flexDirection="column" borderStyle="round" paddingX={1}>
-          <Text weight="bold">{a.label}</Text>
-          <Text dimColor>
-            {a.role} · {a.model}
-          </Text>
+          <Text weight="bold">{d.label}</Text>
+          {meta !== '' && <Text dimColor>{meta}</Text>}
           {state.tokensIn !== undefined && (
             <Text dimColor>
-              In {fmtTokens(state.tokensIn)} ({fmtTokens(state.tokensCached ?? 0)} cached) · Out{' '}
-              {fmtTokens(state.tokensOut ?? 0)}
+              {`In ${fmtTokens(state.tokensIn)} (${fmtTokens(state.tokensCached ?? 0)} cached) · Out ${fmtTokens(state.tokensOut ?? 0)}`}
+              {state.costUsd !== undefined ? ` · ${fmtUsd(state.costUsd)}${state.costUnknownPrice ? '*' : ''}` : ''}
             </Text>
           )}
           <Text color={s.color}>{s.text}</Text>
@@ -204,33 +348,51 @@ export const register: Register = on => {
       )
     }
 
-    const anyStarted = Object.values(run.agents).some(a => a.status !== 'waiting')
-    const doneCount = WORKERS.filter(w => run.agents[w]?.status === 'done').length
+    const groups = groupsOf(team.defs)
     const counted = Object.values(run.agents).filter(a => a.tokensIn !== undefined)
     const totalIn = counted.reduce((n, a) => n + (a.tokensIn ?? 0), 0)
     const totalOut = counted.reduce((n, a) => n + (a.tokensOut ?? 0), 0)
+    const priced = Object.values(run.agents).filter(a => a.costUsd !== undefined)
+    const totalUsd = priced.reduce((n, a) => n + (a.costUsd ?? 0), 0)
+    const unknownPrice = priced.some(a => a.costUnknownPrice)
+    const anyStarted = Object.keys(run.agents).length > 0
 
     return (
       <Box flexDirection="column">
-        {!anyStarted && (
-          <Text dimColor>Idle. Ask for a course recommendation to start the team.</Text>
-        )}
-        {card(TEAM[0])}
-        <Text dimColor>  ↓ dispatches 3 subagents in parallel ({doneCount}/3 done)</Text>
-        {TEAM.slice(1).map(card)}
+        {!anyStarted && <Text dimColor>Idle. The panel fills in as the agents start.</Text>}
+        {groups.map(g => {
+          const n = g.members.length
+          const done = g.members.filter(m => run.agents[m.name]?.status === 'done').length
+          return (
+            <Box flexDirection="column">
+              {g.orchestrator && card(g.orchestrator)}
+              <Text dimColor>
+                {g.orchestrator
+                  ? `  ↓ dispatches ${n} subagent${n === 1 ? '' : 's'} (${done}/${n} done)`
+                  : 'Other agents'}
+              </Text>
+              {g.members.map(card)}
+            </Box>
+          )
+        })}
         {counted.length > 0 && (
           <Text dimColor>
-            Team total: In {fmtTokens(totalIn)} · Out {fmtTokens(totalOut)}
-            {run.agents[ORCH]?.tokensIn === undefined && run.agents[ORCH]?.status !== 'waiting'
-              ? ' (subagents only; the main-session orchestrator is not counted)'
-              : ''}
+            {`Team total: In ${fmtTokens(totalIn)} · Out ${fmtTokens(totalOut)}`}
+            {priced.length > 0 ? ` · ≈ ${fmtUsd(totalUsd)}${unknownPrice ? '*' : ''}` : ''}
+            {run.mainOrchestrator ? ' (subagents only; the main-session orchestrator is not counted)' : ''}
           </Text>
         )}
-        {run.recommended && (
+        {priced.length > 0 && (
+          <Text dimColor>
+            $ is the estimate Claude Code's /cost uses (API prices).
+            {unknownPrice ? ' * includes a model with no known price.' : ''}
+          </Text>
+        )}
+        {run.headline && (
           <Box flexDirection="column" borderStyle="round" paddingX={1}>
-            <Text dimColor>Recommended</Text>
+            <Text dimColor>Result</Text>
             <Text weight="bold" color="success">
-              {run.recommended}
+              {run.headline}
             </Text>
             {run.savedPath && <Text dimColor>Saved: {run.savedPath}</Text>}
           </Box>
