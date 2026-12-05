@@ -94,6 +94,8 @@ async function startProject(
   // The REPL starts with a terminal and a person; the desktop app and the SDK
   // start with neither and attach their screen afterwards.
   start: { surface: 'desktop' | null; isInteractive: boolean } = { surface: 'desktop', isInteractive: true },
+  // More of each agent's row in the engine's agent list (description, model).
+  info: Record<string, { description?: string; model?: string }> = {},
 ) {
   const opened = { count: 0 }
   on('command.register', () => ({ value: { command: 'agent-team' } }))
@@ -117,7 +119,11 @@ async function startProject(
   on('clock.now', () => ({ value: (t += 5000) }))
   on('clock.every', () => ({ deny: 'no ticking in tests' }))
   on('agent.list', () => ({
-    value: Object.entries(usage).map(([id, u]) => ({ id, usage: u, cost: { usd: COST[id] ?? 0 } })) as never,
+    value: [...new Set([...Object.keys(usage), ...Object.keys(info)])].map(id => ({
+      id,
+      ...info[id],
+      ...(usage[id] ? { usage: usage[id], cost: { usd: COST[id] ?? 0 } } : {}),
+    })) as never,
   }))
   await $.session.start({ cwd: CWD, ...start })
   return opened
@@ -249,21 +255,51 @@ test('it opens at start in the desktop app too, before a surface attaches', asyn
   expect(opened.count).toBe(1)
 })
 
-test("agents that aren't the project's leave the panel alone", async ($, on) => {
-  const opened = await startProject($, on, COURSE_FILES)
+test('agents Claude starts on the spot get their own cards', async ($, on) => {
+  const opened = await startProject(
+    $,
+    on,
+    COURSE_FILES,
+    { a1: [{ input_tokens: 1_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 200 }] },
+    undefined,
+    { a1: { description: "Lotus's Farm Fresh prices", model: 'claude-haiku-5-5' } },
+  )
   const atStart = opened.count
-  await $.classic.SubagentStart({ agent_id: 'x', agent_type: 'Explore' })
-  expect(opened.count).toBe(atStart)
+  await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
+  expect(opened.count).toBe(atStart + 1)
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^Other agents/ }))?.text).toBe('Other agents (0/1 on-the-spot done)')
+  expect((await ui.find({ type: 'Text', text: /Farm Fresh/ }))?.text).toBe("Lotus's Farm Fresh prices")
+  expect((await ui.find({ type: 'Text', text: /^general-purpose/ }))?.text).toBe('general-purpose · Haiku')
+  expect((await ui.find({ type: 'Text', text: /Running/ }))?.text).toMatch(/^● Running/)
+  // The project's own team is untouched: still waiting.
+  expect((await ui.find({ type: 'Text', text: /dispatches/ }))?.text).toBe('  ↓ dispatches 3 subagents (0/3 done)')
+  await ui.unmount()
+
+  await $.classic.SubagentStop(stop('a1', 'general-purpose'))
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^Other agents/ }))?.text).toBe('Other agents (1/1 on-the-spot done)')
+  expect((await ui.find({ type: 'Text', text: /Done/ }))?.text).toMatch(/^✓ Done/)
+  expect((await ui.find({ type: 'Text', text: /^In 1\.0k/ }))?.text).toBe('In 1.0k (0 cached) · Out 200 · $0.000')
+  await ui.unmount()
 })
 
-test('a project with no agents folder says so', async ($, on) => {
+test('a project with no agents folder says so, then shows on-the-spot agents', async ($, on) => {
   const opened = await startProject($, on, undefined)
-  await $.classic.SubagentStart({ agent_id: 'x', agent_type: 'course-copilot' })
+  // Nothing to show yet, so it doesn't open by itself.
   expect(opened.count).toBe(0)
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /No agents found/ }))?.text).toBe(
     'No agents found in .claude/agents of this project.',
   )
+  await ui.unmount()
+
+  await $.classic.SubagentStart({ agent_id: 'x', agent_type: 'Explore' })
+  expect(opened.count).toBe(1)
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /No agents found/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /^Explore$/ }))?.text).toBe('Explore')
   await ui.unmount()
 })

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { AgentDef, AgentState, TeamConfig, TeamRun } from '../types'
+import type { AgentDef, AgentState, ExtraAgent, TeamConfig, TeamRun } from '../types'
 
 const PANE = 'agent-team'
 const TITLE = 'Agent team'
@@ -16,7 +16,7 @@ const teamAtom = atom(
 const runAtom = atom(
   { plugin: 'agent-team-panel', key: 'run' } as const,
   { agents: {} } as TeamRun,
-  { shape: 'run-4' },
+  { shape: 'run-5' },
 )
 const nowAtom = atom({ plugin: 'agent-team-panel', key: 'now' } as const, 0, {
   shape: 'now-1',
@@ -185,8 +185,37 @@ async function refreshTokens($: EngineInterface) {
       }
       agents[name] = next
     }
-    return { ...prev, agents }
+    // An on-the-spot agent's description and model may arrive after it starts.
+    const extras = { ...(prev.extras ?? {}) }
+    for (const [key, meta] of Object.entries(extras)) {
+      const id = agents[key]?.agentId
+      const info = id ? byId.get(id) : undefined
+      if (info) extras[key] = extraMeta(info, meta.role, meta)
+    }
+    return { ...prev, agents, extras }
   })
+}
+
+const KEY_PREFIX = 'id:'
+
+const prettyModel = (model: string | undefined) => {
+  if (!model) return undefined
+  const family = model.match(/opus|sonnet|haiku|fable/i)?.[0]
+  return family ? capitalise(family.toLowerCase()) : model
+}
+
+/** Card details for an agent no file defines, from the engine's agent list. */
+function extraMeta(
+  info: { description?: string; label?: string; model?: string } | undefined,
+  agentType: string,
+  before?: ExtraAgent,
+): ExtraAgent {
+  const label = info?.description || info?.label || before?.label || agentType
+  return {
+    label: label.length > 80 ? `${label.slice(0, 77)}…` : label,
+    role: agentType,
+    model: prettyModel(info?.model) ?? before?.model,
+  }
 }
 
 async function tick($: EngineInterface) {
@@ -218,36 +247,63 @@ async function markStart($: EngineInterface, agentType: string | undefined, agen
     team = await read($, teamAtom)
   }
   const def = defFor(team.defs, agentType)
-  if (!def) return // Not one of this project's agents (Explore, general-purpose, …).
   const t = await $.clock.now()
-  const parent = orchestratorOf(team.defs, def.name)
-  await update($, runAtom, prev => {
-    // A new run: an orchestrator starts, or an agent starts while nothing runs.
-    const fresh = def.isOrchestrator || !isBusy(prev)
-    const run: TeamRun = fresh ? { agents: {} } : { ...prev, agents: { ...prev.agents } }
-    run.agents[def.name] = { status: 'running', startedAt: t, agentId }
-    // Its orchestrator never started as a subagent: it is the main session.
-    if (parent && !run.agents[parent.name]) {
-      run.agents[parent.name] = { status: 'running', startedAt: t }
-      run.mainOrchestrator = parent.name
-    }
-    return run
-  })
+  if (def) {
+    const parent = orchestratorOf(team.defs, def.name)
+    await update($, runAtom, prev => {
+      // A new run: an orchestrator starts, or an agent starts while nothing runs.
+      const fresh = def.isOrchestrator || !isBusy(prev)
+      const run: TeamRun = fresh
+        ? { agents: {} }
+        : { ...prev, agents: { ...prev.agents }, extras: { ...(prev.extras ?? {}) } }
+      run.agents[def.name] = { status: 'running', startedAt: t, agentId }
+      // Its orchestrator never started as a subagent: it is the main session.
+      if (parent && !run.agents[parent.name]) {
+        run.agents[parent.name] = { status: 'running', startedAt: t }
+        run.mainOrchestrator = parent.name
+      }
+      return run
+    })
+  } else {
+    // An agent Claude started on the spot (general-purpose, Explore, …).
+    const list = await $.agent.list().catch(() => [])
+    const meta = extraMeta(
+      list.find(info => info.id === agentId),
+      agentType ?? 'agent',
+    )
+    const key = `${KEY_PREFIX}${agentId}`
+    await update($, runAtom, prev => {
+      const fresh = !isBusy(prev)
+      const run: TeamRun = fresh
+        ? { agents: {}, extras: {} }
+        : { ...prev, agents: { ...prev.agents }, extras: { ...(prev.extras ?? {}) } }
+      run.agents[key] = { status: 'running', startedAt: t, agentId }
+      run.extras = { ...(run.extras ?? {}), [key]: meta }
+      return run
+    })
+  }
   await update($, nowAtom, () => t)
   void $.ui.open({ id: PANE, title: TITLE })
   await startTicking($)
 }
 
-async function markDone($: EngineInterface, agentType: string | undefined, finalText?: string) {
+async function markDone(
+  $: EngineInterface,
+  agentType: string | undefined,
+  agentId: string | undefined,
+  finalText?: string,
+) {
   const team = await read($, teamAtom)
   const def = defFor(team.defs, agentType)
-  if (!def) return
+  const key = def ? def.name : `${KEY_PREFIX}${agentId}`
+  if (!def && !(await read($, runAtom)).agents[key]) return
   await refreshTokens($).catch(() => undefined)
   const t = await $.clock.now()
   await update($, runAtom, prev => {
-    const before: AgentState = prev.agents[def.name] ?? { status: 'running', startedAt: t }
+    const before: AgentState = prev.agents[key] ?? { status: 'running', startedAt: t }
     const run: TeamRun = { ...prev, agents: { ...prev.agents } }
-    run.agents[def.name] = { ...before, status: 'done', endedAt: t }
+    run.agents[key] = { ...before, status: 'done', endedAt: t }
+    if (!def) return run
     if (def.isOrchestrator) {
       run.resultFrom = def.name
       run.headline = headlineOf(finalText)
@@ -287,7 +343,7 @@ export const register: Register = on => {
   })
 
   on('classic.SubagentStop', async ($, e, next) => {
-    await markDone($, e.agent_type, e.last_assistant_message).catch(() => undefined)
+    await markDone($, e.agent_type, e.agent_id, e.last_assistant_message).catch(() => undefined)
     return next(e)
   })
 
@@ -301,7 +357,7 @@ export const register: Register = on => {
       const group = groupsOf(team.defs).find(g => g.orchestrator?.name === main)
       const started = (group?.members ?? []).map(m => run.agents[m.name]).filter(a => a !== undefined)
       if (started.length > 0 && started.every(a => a.status === 'done')) {
-        await markDone($, main, e.answer)
+        await markDone($, main, undefined, e.answer)
       }
     }
     return next(e)
@@ -313,11 +369,12 @@ export const register: Register = on => {
     const run = await read($, runAtom)
     const now = await read($, nowAtom)
 
-    if (team.defs.length === 0) {
+    const extras = Object.entries(run.extras ?? {})
+    if (team.defs.length === 0 && extras.length === 0) {
       return (
         <Box flexDirection="column">
           <Text dimColor>No agents found in {AGENTS_DIR} of this project.</Text>
-          <Text dimColor>Add agent files there, then run /agent-team again.</Text>
+          <Text dimColor>Agents Claude starts on the spot will show here as they run.</Text>
         </Box>
       )
     }
@@ -334,8 +391,8 @@ export const register: Register = on => {
           ? { text: `✓ Done · ${secs(a)}`, color: 'success' as const }
           : { text: '○ Waiting', color: 'inactive' as const }
 
-    const card = (d: AgentDef) => {
-      const state = run.agents[d.name] ?? { status: 'waiting' as const }
+    const card = (d: { label: string; role: string; model?: string }, key: string) => {
+      const state = run.agents[key] ?? { status: 'waiting' as const }
       const s = statusLine(state)
       const meta = [d.role, d.model].filter(Boolean).join(' · ')
       return (
@@ -354,6 +411,8 @@ export const register: Register = on => {
     }
 
     const groups = groupsOf(team.defs)
+    const teams = groups.filter(g => g.orchestrator)
+    const loose = groups.find(g => !g.orchestrator)?.members ?? []
     const counted = Object.values(run.agents).filter(a => a.tokensIn !== undefined)
     const totalIn = counted.reduce((n, a) => n + (a.tokensIn ?? 0), 0)
     const totalOut = counted.reduce((n, a) => n + (a.tokensOut ?? 0), 0)
@@ -365,21 +424,28 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {!anyStarted && <Text dimColor>Idle. The panel fills in as the agents start.</Text>}
-        {groups.map(g => {
+        {teams.map(g => {
           const n = g.members.length
           const done = g.members.filter(m => run.agents[m.name]?.status === 'done').length
           return (
             <Box flexDirection="column">
-              {g.orchestrator && card(g.orchestrator)}
-              <Text dimColor>
-                {g.orchestrator
-                  ? `  ↓ dispatches ${n} subagent${n === 1 ? '' : 's'} (${done}/${n} done)`
-                  : 'Other agents'}
-              </Text>
-              {g.members.map(card)}
+              {g.orchestrator && card(g.orchestrator, g.orchestrator.name)}
+              <Text dimColor>{`  ↓ dispatches ${n} subagent${n === 1 ? '' : 's'} (${done}/${n} done)`}</Text>
+              {g.members.map(m => card(m, m.name))}
             </Box>
           )
         })}
+        {(loose.length > 0 || extras.length > 0) && (
+          <Box flexDirection="column">
+            <Text dimColor>
+              {extras.length > 0
+                ? `Other agents (${extras.filter(([key]) => run.agents[key]?.status === 'done').length}/${extras.length} on-the-spot done)`
+                : 'Other agents'}
+            </Text>
+            {loose.map(m => card(m, m.name))}
+            {extras.map(([key, meta]) => card(meta, key))}
+          </Box>
+        )}
         {counted.length > 0 && (
           <Text dimColor>
             {`Team total: In ${fmtTokens(totalIn)} · Out ${fmtTokens(totalOut)}`}

@@ -40,8 +40,20 @@ export type AgentState = {
   costUnknownPrice?: boolean
 }
 
+/** An agent Claude started on the spot, not defined in .claude/agents. */
+export type ExtraAgent = {
+  /** Its task's short description, else its type. */
+  label: string
+  /** Its type: general-purpose, Explore, … */
+  role: string
+  model?: string
+}
+
 export type TeamRun = {
+  /** By agent name; on-the-spot agents by `id:<agentId>`. */
   agents: Record<string, AgentState>
+  /** On-the-spot agents' card details, by the same `id:<agentId>` key. */
+  extras?: Record<string, ExtraAgent>
   /** An orchestrator running as the main session (claude --agent), if any. */
   mainOrchestrator?: string
   /** The orchestrator that finished last, its answer's headline and saved file. */
